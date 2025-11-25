@@ -26,6 +26,8 @@ export function ServerPageHeader({ serverId, serverName, serverStatus, serverPor
   const { t } = useLanguage();
   const containerName = serverId;
   const [isClearing, setIsClearing] = useState(false);
+  // sharedMode lets us warn when operating on LIRA-managed/unlabeled containers
+  const sharedMode = env("NEXT_PUBLIC_SHARED_ALLOW_UNLABELED") === "true";
 
   const openFileBrowser = () => {
     const fileBrowserPath = `/files/${serverId}`;
@@ -97,21 +99,28 @@ export function ServerPageHeader({ serverId, serverName, serverStatus, serverPor
           </Button>
         </Link>
         <h1 className="text-2xl md:text-3xl font-bold tracking-tight text-white font-minecraft">{serverId}</h1>
-        <Badge variant="outline" className={`px-3 py-1 ${getStatusBadgeClass(serverStatus)}`}>
-          {serverStatus === "starting" ? (
-            <span className="flex items-center gap-1">
-              <motion.div animate={{ rotate: 360 }} transition={{ duration: 2, repeat: Infinity, ease: "linear" }} className="h-3 w-3">
-                <RefreshCw className="h-3 w-3" />
-              </motion.div>
-              {getStatusText(serverStatus)}
-            </span>
-          ) : (
-            <span className="flex items-center gap-1.5">
-              <div className="w-2 h-2 rounded-full bg-current"></div>
-              {getStatusText(serverStatus)}
-            </span>
+        <div className="flex items-center gap-2">
+          <Badge variant="outline" className={`px-3 py-1 ${getStatusBadgeClass(serverStatus)}`}>
+            {serverStatus === "starting" ? (
+              <span className="flex items-center gap-1">
+                <motion.div animate={{ rotate: 360 }} transition={{ duration: 2, repeat: Infinity, ease: "linear" }} className="h-3 w-3">
+                  <RefreshCw className="h-3 w-3" />
+                </motion.div>
+                {getStatusText(serverStatus)}
+              </span>
+            ) : (
+              <span className="flex items-center gap-1.5">
+                <div className="w-2 h-2 rounded-full bg-current"></div>
+                {getStatusText(serverStatus)}
+              </span>
+            )}
+          </Badge>
+          {sharedMode && (
+            <Badge variant="outline" className="bg-blue-600/10 text-blue-200 border-blue-500/40">
+              {t("sharedExternal")}
+            </Badge>
           )}
-        </Badge>
+        </div>
       </div>
 
       <div className="flex flex-col md:flex-row items-start md:items-center gap-4 p-4 rounded-lg border border-gray-700/40 bg-gray-800/30 backdrop-blur-sm">
@@ -160,7 +169,10 @@ export function ServerPageHeader({ serverId, serverName, serverStatus, serverPor
             <AlertDialogContent className="bg-gray-900 border-gray-700">
               <AlertDialogHeader>
                 <AlertDialogTitle className="text-red-400 font-minecraft">{t("deleteConfirmTitle")}</AlertDialogTitle>
-                <AlertDialogDescription className="text-gray-300">{t("deleteConfirmDesc")}</AlertDialogDescription>
+                <AlertDialogDescription className="text-gray-300">
+                  {t("deleteConfirmDesc")}
+                  {sharedMode && <span className="block mt-2 text-blue-200">{t("sharedClearWarning")}</span>}
+                </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
                 <AlertDialogCancel className="bg-gray-700 hover:bg-gray-600 text-gray-200 border-gray-600">{t("cancel")}</AlertDialogCancel>

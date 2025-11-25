@@ -228,6 +228,9 @@ export const es: Record<TranslationKey, string> = {
   deleteConfirmTitle: "¿Estás absolutamente seguro?",
   deleteConfirmDesc: "Esta acción no se puede deshacer. Se borrarán todos los mundos, configuraciones y datos guardados del servidor.",
   yesDeleteAll: "Sí, borrar todo",
+  sharedExternal: "Compartido",
+  sharedDeleteWarning: "Este servidor también se gestiona desde LIRA/Discord. Eliminarlo aquí también lo quitará allí.",
+  sharedClearWarning: "Este servidor también se gestiona desde LIRA/Discord. Borrar los datos eliminará el mundo y las configuraciones compartidas.",
 
   // ===========================
   // VALIDACIÓN DE FORMULARIOS

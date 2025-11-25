@@ -230,6 +230,9 @@ export const nl: Record<TranslationKey, string> = {
   deleteConfirmTitle: "Weet je het absoluut zeker?",
   deleteConfirmDesc: "Deze actie kan niet ongedaan worden gemaakt. Alle werelden, configuraties en opgeslagen servergegevens worden verwijderd.",
   yesDeleteAll: "Ja, alles verwijderen",
+  sharedExternal: "Gedeeld",
+  sharedDeleteWarning: "Deze server wordt ook beheerd via LIRA/Discord. Verwijderen hier verwijdert hem daar ook.",
+  sharedClearWarning: "Deze server wordt ook beheerd via LIRA/Discord. Gegevens wissen verwijdert wereld en configuraties voor die gedeelde instantie.",
 
   // ===========================
   // FORMULIERVALIDATIE

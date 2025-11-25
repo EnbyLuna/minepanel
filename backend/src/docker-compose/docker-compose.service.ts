@@ -60,20 +60,26 @@ export class DockerComposeService {
     }
   }
 
+  // THIS IS LIKELY THE PROBLEM AREA
   private async loadServerConfigFromDockerCompose(serverId: string): Promise<ServerConfig> {
+    // this looks wrong, take out entirely/ return error??
     if (!this.validateServerId(serverId)) {
       this.logger.error(`Invalid server ID: ${serverId}`);
       return this.createDefaultConfig(serverId);
     }
 
+    // out this
     const dockerComposePath = this.getDockerComposePath(serverId);
 
+    // not this
     if (!fs.existsSync(dockerComposePath)) {
       this.logger.error(`Docker compose file does not exist for server ${serverId}`);
       return this.createDefaultConfig(serverId);
     }
 
     try {
+
+      // replace these 
       const composeFileContent = await fs.readFile(dockerComposePath, 'utf8');
       const composeConfig = yaml.load(composeFileContent) as DockerComposeConfig;
 
@@ -277,7 +283,7 @@ export class DockerComposeService {
       serverType: 'VANILLA',
 
       serverName: id,
-      motd: 'Un servidor de Minecraft increíble',
+      motd: 'A Minecraft Server',
       port: '25565',
       difficulty: 'hard',
       maxPlayers: '10',

@@ -226,6 +226,9 @@ export const en = {
   deleteConfirmTitle: "Are you absolutely sure?",
   deleteConfirmDesc: "This action cannot be undone. All worlds, configurations and saved server data will be deleted.",
   yesDeleteAll: "Yes, delete everything",
+  sharedExternal: "Shared",
+  sharedDeleteWarning: "This server is also managed via LIRA/Discord. Deleting it here will remove it there too.",
+  sharedClearWarning: "This server is also managed via LIRA/Discord. Clearing data will wipe the world and configs for that shared instance.",
 
   // ===========================
   // FORM VALIDATION

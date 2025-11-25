@@ -7,6 +7,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, Not, IsNull } from 'typeorm';
 import { Settings } from 'src/users/entities/settings.entity';
 import { DiscordService } from 'src/discord/discord.service';
+import { DockerComposeService } from 'src/docker-compose/docker-compose.service';
 import { ConfigService } from '@nestjs/config';
 
 const execAsync = promisify(exec);
@@ -14,8 +15,6 @@ const execAsync = promisify(exec);
 const DOCKER_COMMANDS = {
   COMPOSE_DOWN: 'docker compose down',
   COMPOSE_UP: 'docker compose up -d',
-  PS_FILTER: (serverId: string) => `docker ps -a --filter "name=^/${serverId}$" --format "{{.ID}}"`,
-  PS_PARTIAL: (serverId: string) => `docker ps -a --filter "name=${serverId}" --format "{{.ID}}"`,
   INSPECT_STATUS: (containerId: string) => `docker inspect --format="{{.State.Status}}" ${containerId}`,
   STATS_CPU: (containerId: string) => `docker stats ${containerId} --no-stream --format "{{.CPUPerc}}"`,
   STATS_MEM: (containerId: string) => `docker stats ${containerId} --no-stream --format "{{.MemUsage}}"`,
@@ -65,14 +64,27 @@ export interface CommandExecutionResponse {
 export class ServerManagementService {
   private readonly logger = new Logger(ServerManagementService.name);
   private readonly SERVERS_DIR: string;
+  private readonly SHARED_LABEL_KEY: string | undefined;
+  private readonly SHARED_LABEL_VALUE: string | undefined;
+  private readonly SHARED_ID_ENV_KEY: string;
+  private readonly SHARED_ID_LABEL_KEY: string;
+  private readonly MINEPANEL_OWNER_LABEL = 'com.minepanel.managed';
+  private readonly MINEPANEL_ID_LABEL = 'com.minepanel.server-id';
+  private readonly ALLOW_UNLABELED_SHARED: boolean;
 
   constructor(
     private readonly configService: ConfigService,
     @InjectRepository(Settings)
     private readonly settingsRepo: Repository<Settings>,
     private readonly discordService: DiscordService,
+    private readonly dockerComposeService: DockerComposeService,
   ) {
     this.SERVERS_DIR = this.configService.get('serversDir');
+    this.SHARED_LABEL_KEY = this.configService.get('sharedServerLabelKey');
+    this.SHARED_LABEL_VALUE = this.configService.get('sharedServerLabelValue');
+    this.SHARED_ID_ENV_KEY = this.configService.get('sharedServerIdEnvKey') || 'ID_MANAGER';
+    this.SHARED_ID_LABEL_KEY = this.configService.get('sharedServerIdLabelKey') || this.MINEPANEL_ID_LABEL;
+    this.ALLOW_UNLABELED_SHARED = this.configService.get('sharedAllowUnlabeled') === true;
     fs.ensureDirSync(this.SERVERS_DIR);
   }
 
@@ -80,8 +92,109 @@ export class ServerManagementService {
     return /^[a-zA-Z0-9_-]+$/.test(serverId);
   }
 
+  private envArrayToObject(envArray: string[]): Record<string, string> {
+    return envArray.reduce((acc, entry) => {
+      const index = entry.indexOf('=');
+      if (index > -1) {
+        const key = entry.slice(0, index);
+        const value = entry.slice(index + 1);
+        acc[key] = value;
+      }
+      return acc;
+    }, {} as Record<string, string>);
+  }
+
+  private extractServerIdFromInspect(inspect: any, names: string[] = []): string | null {
+    if (!inspect) return null;
+
+    const env = this.envArrayToObject(inspect.Config?.Env || []);
+    const labels = inspect.Config?.Labels || {};
+
+    const envKeys = Array.from(new Set([this.SHARED_ID_ENV_KEY, 'ID_MANAGER'].filter(Boolean)));
+    for (const key of envKeys) {
+      const value = env[key];
+      if (value && this.validateServerId(value)) return value;
+    }
+
+    const labelKeys = Array.from(new Set([this.SHARED_ID_LABEL_KEY, 'com.minepanel.server-id'].filter(Boolean)));
+    for (const key of labelKeys) {
+      const value = labels?.[key];
+      if (value && this.validateServerId(value)) return value;
+    }
+
+    const normalizedNames = names
+      .map((name) => name.replace(/^\//, ''))
+      .flatMap((name) => [name.replace(/-backup$/i, ''), name]);
+
+    for (const name of normalizedNames) {
+      if (name.toLowerCase().includes('backup')) continue;
+      if (this.validateServerId(name)) return name;
+    }
+
+    for (const name of normalizedNames) {
+      if (this.validateServerId(name)) return name;
+    }
+
+    return null;
+  }
+
+  private isManagedByMinepanel(labels: Record<string, string | undefined>): boolean {
+    return labels?.[this.MINEPANEL_OWNER_LABEL] === 'true';
+  }
+
+  private isManagedBySharedLabel(labels: Record<string, string | undefined>): boolean {
+    if (!this.SHARED_LABEL_KEY) return false;
+    if (this.SHARED_LABEL_VALUE) {
+      return labels?.[this.SHARED_LABEL_KEY] === this.SHARED_LABEL_VALUE;
+    }
+    return Boolean(labels?.[this.SHARED_LABEL_KEY]);
+  }
+
+  private isAllowedShared(labels: Record<string, string | undefined>): boolean {
+    if (this.isManagedByMinepanel(labels)) return true;
+    if (this.isManagedBySharedLabel(labels)) return true;
+    if (this.ALLOW_UNLABELED_SHARED) return true;
+    return false;
+  }
+
+  private async listAllContainers(): Promise<Array<{ id: string; names: string[] }>> {
+    const labelFilter =
+      !this.ALLOW_UNLABELED_SHARED && this.SHARED_LABEL_KEY && this.SHARED_LABEL_VALUE
+        ? ` --filter "label=${this.SHARED_LABEL_KEY}=${this.SHARED_LABEL_VALUE}"`
+        : !this.ALLOW_UNLABELED_SHARED && this.SHARED_LABEL_KEY
+          ? ` --filter "label=${this.SHARED_LABEL_KEY}"`
+          : '';
+    const { stdout } = await execAsync(`docker ps -a${labelFilter} --format "{{.ID}}|{{.Names}}"`);
+    return stdout
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const [id, namesRaw] = line.split('|');
+        return { id, names: namesRaw ? namesRaw.split(',') : [] };
+      });
+  }
+
+  private async inspectContainer(containerId: string): Promise<any | null> {
+    try {
+      const { stdout } = await execAsync(`docker inspect ${containerId}`);
+      const data = JSON.parse(stdout);
+      if (Array.isArray(data) && data.length > 0) {
+        return data[0];
+      }
+      return null;
+    } catch (error) {
+      this.logger.warn(`Could not inspect container ${containerId}`, error);
+      return null;
+    }
+  }
+
   private async serverExists(serverId: string): Promise<boolean> {
-    return fs.pathExists(path.join(this.SERVERS_DIR, serverId));
+    const dirExists = await fs.pathExists(path.join(this.SERVERS_DIR, serverId));
+    if (dirExists) return true;
+
+    const containerId = await this.findContainerId(serverId);
+    return !!containerId;
   }
 
   private getDockerComposePath(serverId: string): string {
@@ -128,11 +241,24 @@ export class ServerManagementService {
       throw new Error(`Invalid server ID: ${serverId}`);
     }
 
-    const { stdout } = await execAsync(DOCKER_COMMANDS.PS_FILTER(serverId));
-    if (stdout.trim()) return stdout.trim();
+    try {
+      const containers = await this.listAllContainers();
+      const matches: Array<{ id: string; names: string[] }> = [];
 
-    const { stdout: partialMatch } = await execAsync(DOCKER_COMMANDS.PS_PARTIAL(serverId));
-    return partialMatch.trim();
+      for (const container of containers) {
+        const inspect = await this.inspectContainer(container.id);
+        const derivedId = this.extractServerIdFromInspect(inspect, container.names);
+        if (derivedId === serverId) {
+          matches.push(container);
+        }
+      }
+
+      const main = matches.find((c) => !c.names.some((n) => n.toLowerCase().includes('backup')));
+      return (main || matches[0])?.id || '';
+    } catch (error) {
+      this.logger.warn(`Could not find container for ${serverId}`, error);
+      return '';
+    }
   }
 
   async restartServer(serverId: string): Promise<boolean> {
@@ -143,14 +269,19 @@ export class ServerManagementService {
       }
 
       const dockerComposePath = this.getDockerComposePath(serverId);
-      if (!(await fs.pathExists(dockerComposePath))) {
-        this.logger.error(`Docker compose file does not exist for server ${serverId}`);
+      const composeExists = await fs.pathExists(dockerComposePath);
+      const containerId = await this.findContainerId(serverId);
+
+      if (composeExists) {
+        const composeDir = path.dirname(dockerComposePath);
+        await execAsync(DOCKER_COMMANDS.COMPOSE_DOWN, { cwd: composeDir });
+        await execAsync(DOCKER_COMMANDS.COMPOSE_UP, { cwd: composeDir });
+      } else if (containerId) {
+        await execAsync(`docker restart ${containerId}`);
+      } else {
+        this.logger.error(`No compose file or container found for server ${serverId}`);
         return false;
       }
-
-      const composeDir = path.dirname(dockerComposePath);
-      await execAsync(DOCKER_COMMANDS.COMPOSE_DOWN, { cwd: composeDir });
-      await execAsync(DOCKER_COMMANDS.COMPOSE_UP, { cwd: composeDir });
 
       this.logger.log(`Server ${serverId} restarted successfully`);
       await this.sendDiscordNotification('restarted', serverId);
@@ -172,10 +303,21 @@ export class ServerManagementService {
 
       const serverDataDir = this.getMcDataPath(serverId);
       const dockerComposePath = this.getDockerComposePath(serverId);
+      const composeExists = await fs.pathExists(dockerComposePath);
+      const containerId = await this.findContainerId(serverId);
+      const containerInspect = containerId ? await this.inspectContainer(containerId) : null;
+      const labels = containerInspect?.Config?.Labels || {};
+      const sharedManaged = this.isManagedBySharedLabel(labels);
+      const minepanelManaged = this.isManagedByMinepanel(labels);
 
-      if (await fs.pathExists(dockerComposePath)) {
+      if (composeExists) {
         const composeDir = path.dirname(dockerComposePath);
         await execAsync(DOCKER_COMMANDS.COMPOSE_DOWN, { cwd: composeDir });
+      } else if (containerId && (sharedManaged || minepanelManaged || this.ALLOW_UNLABELED_SHARED)) {
+        await execAsync(`docker stop ${containerId}`);
+      } else if (containerId) {
+        this.logger.warn(`Skipping data clear for ${serverId} because it is managed externally (no compose file found and shared label not set)`);
+        return false;
       }
 
       if (await fs.pathExists(serverDataDir)) {
@@ -200,10 +342,6 @@ export class ServerManagementService {
         return 'not_found';
       }
 
-      if (!(await this.serverExists(serverId))) {
-        return 'not_found';
-      }
-
       const containerId = await this.findContainerId(serverId);
 
       if (containerId) {
@@ -217,6 +355,10 @@ export class ServerManagementService {
       }
 
       if (await fs.pathExists(this.getDockerComposePath(serverId))) {
+        return 'stopped';
+      }
+
+      if (await fs.pathExists(path.join(this.SERVERS_DIR, serverId))) {
         return 'stopped';
       }
 
@@ -240,7 +382,10 @@ export class ServerManagementService {
       );
 
       const validServers = serverDirectories.filter((dir): dir is string => dir !== null);
-      const statusPromises = validServers.map(async (serverId) => ({
+      const dockerServers = await this.dockerComposeService.getAllServerIds();
+      const uniqueServerIds = Array.from(new Set([...validServers, ...dockerServers]));
+
+      const statusPromises = uniqueServerIds.map(async (serverId) => ({
         serverId,
         status: await this.getServerStatus(serverId),
       }));
@@ -322,33 +467,54 @@ export class ServerManagementService {
 
       const serverDir = path.join(this.SERVERS_DIR, serverId);
       const dockerComposePath = this.getDockerComposePath(serverId);
+      const composeExists = await fs.pathExists(dockerComposePath);
+      const serverDirExists = await fs.pathExists(serverDir);
+      const containerId = await this.findContainerId(serverId);
+      const containerInspect = containerId ? await this.inspectContainer(containerId) : null;
+      const labels = containerInspect?.Config?.Labels || {};
+      const managedByMinepanel = this.isManagedByMinepanel(labels);
+      const managedByShared = this.isManagedBySharedLabel(labels);
+      const allowedShared = this.isAllowedShared(labels);
 
-      if (!(await fs.pathExists(serverDir))) {
-        this.logger.error(`Server directory does not exist for server ${serverId}`);
+      if (!serverDirExists && !containerId) {
+        this.logger.error(`Server directory or container does not exist for server ${serverId}`);
         return false;
       }
 
-      if (await fs.pathExists(dockerComposePath)) {
+      if (composeExists) {
         const composeDir = path.dirname(dockerComposePath);
         try {
           await execAsync(DOCKER_COMMANDS.COMPOSE_DOWN, { cwd: composeDir });
         } catch (error) {
           this.logger.warn(`Could not stop server ${serverId} before deletion`, error);
         }
+      } else if (containerId && (managedByMinepanel || managedByShared || allowedShared)) {
+        try {
+          await execAsync(`docker rm -f ${containerId}`);
+        } catch (error) {
+          this.logger.warn(`Could not remove container ${serverId} before deletion`, error);
+        }
+      } else if (containerId && !managedByMinepanel && !managedByShared && !allowedShared) {
+        this.logger.warn(`Skipping deletion of externally managed server ${serverId} (no compose file found and shared label not set)`);
+        return false;
       }
 
-      await fs.remove(serverDir);
+      if (serverDirExists) {
+        await fs.remove(serverDir);
+      }
 
-      try {
-        const { stdout: volumeList } = await execAsync(DOCKER_COMMANDS.VOLUME_LIST(serverId));
-        if (volumeList.trim()) {
-          const volumes = volumeList.trim().split('\n');
-          for (const volume of volumes) {
-            await execAsync(DOCKER_COMMANDS.VOLUME_REMOVE(volume));
+      if (composeExists || managedByMinepanel || managedByShared || allowedShared) {
+        try {
+          const { stdout: volumeList } = await execAsync(DOCKER_COMMANDS.VOLUME_LIST(serverId));
+          if (volumeList.trim()) {
+            const volumes = volumeList.trim().split('\n');
+            for (const volume of volumes) {
+              await execAsync(DOCKER_COMMANDS.VOLUME_REMOVE(volume));
+            }
           }
+        } catch (error) {
+          this.logger.warn(`Could not clean up docker volumes for ${serverId}`, error);
         }
-      } catch (error) {
-        this.logger.warn(`Could not clean up docker volumes for ${serverId}`, error);
       }
 
       this.logger.log(`Server ${serverId} deleted successfully`);
@@ -512,7 +678,7 @@ export class ServerManagementService {
     };
   }> {
     try {
-      if (!(await fs.pathExists(path.join(this.SERVERS_DIR, serverId)))) {
+      if (!(await this.serverExists(serverId))) {
         return {
           logs: 'Server not found',
           hasErrors: false,
@@ -686,18 +852,23 @@ export class ServerManagementService {
       }
 
       const dockerComposePath = this.getDockerComposePath(serverId);
-      if (!(await fs.pathExists(dockerComposePath))) {
-        this.logger.error(`Docker compose file does not exist for server ${serverId}`);
+      const composeExists = await fs.pathExists(dockerComposePath);
+      const containerId = await this.findContainerId(serverId);
+
+      if (composeExists) {
+        const composeDir = path.dirname(dockerComposePath);
+
+        if (containerId) {
+          await execAsync(DOCKER_COMMANDS.COMPOSE_DOWN, { cwd: composeDir });
+        }
+
+        await execAsync(DOCKER_COMMANDS.COMPOSE_UP, { cwd: composeDir });
+      } else if (containerId) {
+        await execAsync(`docker start ${containerId}`);
+      } else {
+        this.logger.error(`No compose file or container found for server ${serverId}`);
         return false;
       }
-
-      const composeDir = path.dirname(dockerComposePath);
-
-      if ((await this.getServerStatus(serverId)) !== 'not_found') {
-        await execAsync(DOCKER_COMMANDS.COMPOSE_DOWN, { cwd: composeDir });
-      }
-
-      await execAsync(DOCKER_COMMANDS.COMPOSE_UP, { cwd: composeDir });
 
       this.logger.log(`Server ${serverId} started successfully`);
       await this.sendDiscordNotification('started', serverId);
@@ -718,13 +889,18 @@ export class ServerManagementService {
       }
 
       const dockerComposePath = this.getDockerComposePath(serverId);
-      if (!(await fs.pathExists(dockerComposePath))) {
-        this.logger.error(`Docker compose file does not exist for server ${serverId}`);
+      const composeExists = await fs.pathExists(dockerComposePath);
+      const containerId = await this.findContainerId(serverId);
+
+      if (composeExists) {
+        const composeDir = path.dirname(dockerComposePath);
+        await execAsync(DOCKER_COMMANDS.COMPOSE_DOWN, { cwd: composeDir });
+      } else if (containerId) {
+        await execAsync(`docker stop ${containerId}`);
+      } else {
+        this.logger.error(`No compose file or container found for server ${serverId}`);
         return false;
       }
-
-      const composeDir = path.dirname(dockerComposePath);
-      await execAsync(DOCKER_COMMANDS.COMPOSE_DOWN, { cwd: composeDir });
 
       this.logger.log(`Server ${serverId} stopped successfully`);
       await this.sendDiscordNotification('stopped', serverId);

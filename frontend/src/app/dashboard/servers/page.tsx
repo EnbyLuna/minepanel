@@ -25,6 +25,7 @@ type ServerInfo = {
   status: "running" | "stopped" | "starting" | "not_found" | "loading";
   port: string;
   containerName: string;
+  shared: boolean;
 };
 
 export default function Dashboard() {
@@ -34,6 +35,7 @@ export default function Dashboard() {
   const [isCreatingServer, setIsCreatingServer] = useState(false);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [isDeletingServer, setIsDeletingServer] = useState<string | null>(null);
+  const sharedMode = process.env.NEXT_PUBLIC_SHARED_ALLOW_UNLABELED === "true";
 
   const form = useForm<{ id: string }>({
     defaultValues: {
@@ -99,6 +101,7 @@ export default function Dashboard() {
         status: "loading",
         port: server.port || "25565",
         containerName: `${server.id}`,
+        shared: sharedMode,
       }));
 
       setServers(formattedServers);
@@ -308,31 +311,36 @@ export default function Dashboard() {
 
                   <CardHeader className="pb-3">
                     <div className="flex items-start justify-between">
-                      <div className="flex items-center gap-3">
-                        <div className="relative">
-                          <Image src={getStatusIcon(server.status)} alt="Server Status" width={48} height={48} className="object-contain" />
-                          <div className={`absolute -bottom-1 -right-1 w-4 h-4 rounded-full border-2 border-gray-900 ${getServerStatusColor(server.status)}`} />
-                        </div>
-                        <div>
-                          <CardTitle className="text-white font-minecraft text-lg group-hover:text-emerald-400 transition-colors">{server.id}</CardTitle>
-                          <CardDescription className="text-gray-400 text-sm">{server.description}</CardDescription>
-                        </div>
+                    <div className="flex items-center gap-3">
+                      <div className="relative">
+                        <Image src={getStatusIcon(server.status)} alt="Server Status" width={48} height={48} className="object-contain" />
+                        <div className={`absolute -bottom-1 -right-1 w-4 h-4 rounded-full border-2 border-gray-900 ${getServerStatusColor(server.status)}`} />
                       </div>
-
-                      <Badge variant="outline" className={`px-3 py-1 ${getStatusBadgeClass(server.status)}`}>
-                        {server.status === "loading" || server.status === "starting" ? (
-                          <span className="flex items-center gap-1.5">
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                            {getStatusText(server.status)}
-                          </span>
-                        ) : (
-                          <span className="flex items-center gap-1.5">
-                            <div className="w-2 h-2 rounded-full bg-current"></div>
-                            {getStatusText(server.status)}
-                          </span>
+                      <div>
+                        <CardTitle className="text-white font-minecraft text-lg group-hover:text-emerald-400 transition-colors">{server.id}</CardTitle>
+                        <CardDescription className="text-gray-400 text-sm">{server.description}</CardDescription>
+                        {server.shared && (
+                          <Badge variant="outline" className="mt-1 bg-blue-600/10 text-blue-300 border-blue-600/40">
+                            {t("sharedExternal")}
+                          </Badge>
                         )}
-                      </Badge>
+                      </div>
                     </div>
+
+                    <Badge variant="outline" className={`px-3 py-1 ${getStatusBadgeClass(server.status)}`}>
+                      {server.status === "loading" || server.status === "starting" ? (
+                        <span className="flex items-center gap-1.5">
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                          {getStatusText(server.status)}
+                        </span>
+                      ) : (
+                        <span className="flex items-center gap-1.5">
+                          <div className="w-2 h-2 rounded-full bg-current"></div>
+                          {getStatusText(server.status)}
+                        </span>
+                      )}
+                    </Badge>
+                  </div>
                   </CardHeader>
 
                   <CardContent className="pb-4">
@@ -369,6 +377,11 @@ export default function Dashboard() {
                             {t("deleteServerWarning")} &quot;{server.id}&quot;?
                             <br />
                             {t("cannotBeUndone")}
+                            {server.shared && (
+                              <span className="block mt-2 text-blue-300">
+                                {t("sharedDeleteWarning")}
+                              </span>
+                            )}
                           </AlertDialogDescription>
                         </AlertDialogHeader>
                         <AlertDialogFooter>
